@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>网口与双栈</title><link rel="stylesheet" href="panel.css"><script src="panel.js" defer></script></head>
+<body><main>
+<header><div><span class="eyebrow">连接设置</span><h1>网口与双栈</h1><p>选择通信壳的连接方式，保存后在下次开机生效。</p></div><button id="refresh" class="secondary">刷新状态</button></header>
+<section class="card"><div class="section-head"><h2>当前运行状态</h2><span id="connection" class="badge">正在读取</span></div><div class="metrics"><div><span>USB 角色</span><strong id="role">—</strong></div><div><span>网线连接</span><strong id="link">—</strong></div><div><span>IPv4 共享</span><strong id="wan">—</strong></div><div><span>原生 IPv6</span><strong id="ipv6">—</strong></div><div><span>当前网卡</span><strong id="adapter">—</strong></div></div><p id="prefix" class="address"></p><p id="address" class="address">正在连接设备…</p></section>
+<section class="card"><div class="section-head"><h2>下次开机模式</h2><span id="saved" class="subtle">正在读取</span></div>
+<div class="choices"><label class="choice"><input type="radio" name="mode" value="auto"><div><strong>自动网口模式 <span class="recommended">推荐</span></strong><p>接外部电源和 RTL8153 网卡时，自动通过网线共享蜂窝网络。USB 直连电脑开机时保留原 USB 管理。</p><small>网口后台：192.168.67.1:9527</small></div></label>
+<label class="choice"><input type="radio" name="mode" value="usb"><div><strong>USB 直连模式</strong><p>关闭开机自动网口功能，通过 USB 连接电脑使用原来的管理与网络共享方式。</p><small>USB 后台：192.168.66.1:9527</small></div></label></div>
+<div class="actions"><button id="save" disabled>保存设置</button><span>保存不会中断当前连接</span></div><p id="message" role="status" aria-live="polite"></p></section>
+<section class="card instructions"><h2>切换接线</h2><p><b>使用网口：</b>选择自动网口模式并保存，断电后接好单路外部供电、RTL8153 和网线，再开机。网口通常约一分钟就绪，蜂窝联网可能需要更久。</p><p><b>使用 USB：</b>选择 USB 直连模式并保存，断开外部电源和网卡，再将通信壳直接接到电脑 USB 开机。</p><p class="note">当前分线器没有电源隔离，请勿同时连接电脑 USB 供电和外部电源。</p><div class="restart"><span>接线已适合目标模式时，可直接重启。</span><button id="reboot" class="secondary" disabled>重启设备</button></div></section>
+</main><dialog id="confirm"><h2>重启通信壳？</h2><p>网络和后台将暂时断开。若切换到 USB 直连模式，需要断开外部电源和网卡，再直接接电脑 USB。</p><div class="actions"><button id="cancel" class="secondary">取消</button><button id="confirm-reboot">确认重启</button></div></dialog></body></html>

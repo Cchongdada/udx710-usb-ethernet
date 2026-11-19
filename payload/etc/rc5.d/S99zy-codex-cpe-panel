@@ -1,0 +1,5 @@
+#!/bin/sh
+case "${1:-start}" in
+ start) sh /mnt/userdata/codex-usb-test/panel-start.sh;;
+esac
+exit 0

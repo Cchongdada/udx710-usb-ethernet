@@ -1,0 +1,7 @@
+{
+  "linux-4.14.98.tar.xz": "8f021171b1b1efb41326e603116a45126fc030d06aaa9b0784ae612323010c5f",
+  "musl-1.2.5.tar.gz": "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4",
+  "dnsmasq-2.93.tar.gz": "cc967771abdafeb43d10db18932d6b59fd4bed2c69c22acf8cb96aff6920d55f",
+  "iptables-1.8.11.tar.xz": "d87303d55ef8c92bcad4dd3f978b26d272013642b029425775f5bad1009fe7b2",
+  "miniupnpd-2.3.11.tar.gz": "25521370ec33b8c075ca7b073cda2a98a2d449e6c09b10acbe5a9d038bca1017"
+}

@@ -1,0 +1,122 @@
+#!/bin/sh
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+D=/mnt/userdata/codex-usb-test
+origin=${HTTP_ORIGIN:-}
+headers() {
+ case "$origin" in http://192.168.66.1:9527|http://192.168.67.1:9527|http://192.168.66.1:9528|http://192.168.67.1:9528) printf 'Access-Control-Allow-Origin: %s\r\nVary: Origin\r\n' "$origin";;esac
+ printf 'Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n'
+}
+reply() { printf 'Status: %s\r\n' "$1";headers;printf 'Content-Type: application/json; charset=utf-8\r\n\r\n%s\n' "$2"; }
+if [ "${REQUEST_METHOD:-}" = GET ];then
+ case "${QUERY_STRING:-}" in
+  view=traffic)
+   printf 'Content-Type: text/html; charset=utf-8\r\n';headers;printf '\r\n'
+   curl --noproxy '*' -fs --connect-timeout 2 --max-time 5 http://127.0.0.1:51886/;exit;;
+  view=diagnosis)
+   if [ -r "$D/diagnosis.json" ];then reply '200 OK' "$(cat "$D/diagnosis.json")";else reply '200 OK' '{"state":"idle"}';fi;exit;;
+  view=pd)
+   if [ -s "$D/pd-result.json" ];then reply '200 OK' "$(cat "$D/pd-result.json")";else reply '200 OK' '{"state":"not-tested"}';fi;exit;;
+  view=upnp-leases)
+   printf 'Content-Type: text/plain; charset=utf-8\r\n';headers;printf '\r\n'
+   p=$(cat "$D/upnp.pid" 2>/dev/null)
+   case "$p" in ''|*[!0-9]*) ;; *) if kill -0 "$p" 2>/dev/null && tr '\000' ' ' <"/proc/$p/cmdline" | grep -q '/codex-usb-test/miniupnpd';then cat "$D/upnp.leases" 2>/dev/null;fi;;esac
+   exit;;
+  view=settings)
+   m=usb;[ ! -f "$D/enabled" ] || m=auto
+   d=$(cat "$D/dns-mode" 2>/dev/null);case "$d" in ali|tencent|auto) ;; *) d=auto;;esac
+   reply '200 OK' "{\"schema\":1,\"mode\":\"$m\",\"dns\":\"$d\"}";exit;;
+  view=events)
+   printf 'Content-Type: text/plain; charset=utf-8\r\n';headers;printf '\r\n'
+   awk '/ABI_GATE_PASS/{print "内核接口自检通过"} /HOST_LOAD_OK/{print "USB Host 已启用"} /SELECTED_USB_DEVICE=/{if(/8153/)print "识别 RTL8153";else if(/8156/)print "识别 RTL8156"} /LAN_INTERFACE_READY=/{print "网口和 DHCP 已就绪"} /WAN_FORWARD_READY/{print "IPv4 蜂窝转发已就绪"} /IPV6_ROUTER_ADVERTISEMENT_STARTED/{print "原生 IPv6 通告已启用"} /ADAPTER_DISCONNECTED/{print "网卡已拔出，等待接入"} /CELLULAR_MANAGER_RECOVERY/{print "系统联网服务自动恢复"} /DNS_ADDRESS_SERVICES_REFRESH/{print "DNS 与地址服务已刷新"} /DHCP_RESTART/{print "DHCP 进程已重新拉起"} /LAN_ADDRESS_RESTORE/{print "网口地址已恢复"}' "$D/latest.log" | tail -18
+   exit;;
+  view=report)
+   printf 'Content-Type: text/plain; charset=utf-8\r\nContent-Disposition: attachment; filename="LINK-diagnostics.txt"\r\n';headers;printf '\r\n'
+   echo 'LINK 5G 通信壳诊断报告';date;uptime
+   echo '=== 网卡 ===';cat "$D/adapter-product" 2>/dev/null
+   echo '=== IPv4 路由 ===';ip route
+   echo '=== IPv6 策略 ===';ip -6 rule
+   echo '=== IPv6 前缀 ===';cat "$D/ipv6-prefix" 2>/dev/null
+   echo '=== 最近诊断 ===';cat "$D/diagnosis.txt" 2>/dev/null
+   echo '=== UPnP 状态 ===';cat "$D/upnp-status" 2>/dev/null
+   echo '=== PD 检测 ===';cat "$D/pd-result.json" 2>/dev/null
+   echo '=== 网口服务日志 ===';tail -70 "$D/latest.log" 2>/dev/null
+   exit;;
+ esac
+ reply '404 Not Found' '{"error":"接口不存在"}';exit
+fi
+[ "${REQUEST_METHOD:-}" = POST ] || { reply '405 Method Not Allowed' '{"error":"请求方法无效"}';exit; }
+case "${HTTP_HOST:-}" in 192.168.66.1:9528|192.168.67.1:9528) ;; *) reply '403 Forbidden' '{"error":"管理地址无效"}';exit;;esac
+case "$origin" in http://192.168.66.1:9527|http://192.168.67.1:9527|http://192.168.66.1:9528|http://192.168.67.1:9528) ;; *) reply '403 Forbidden' '{"error":"来源无效"}';exit;;esac
+token=$(cat "$D/panel-token" 2>/dev/null)
+[ ${#token} = 48 ] || { reply '503 Service Unavailable' '{"error":"服务尚未就绪"}';exit; }
+case "${CONTENT_LENGTH:-}" in ''|*[!0-9]*) reply '400 Bad Request' '{"error":"请求长度无效"}';exit;;esac
+[ "$CONTENT_LENGTH" -le 2048 ] || { reply '413 Payload Too Large' '{"error":"请求过长"}';exit; }
+body=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+case "$body" in "token=$token&action="*) rest=${body#"token=$token&action="};; *) reply '403 Forbidden' '{"error":"令牌无效，请刷新页面"}';exit;;esac
+case "$rest" in
+ upnp-on)
+  touch "$D/upnp-enabled" || { reply '500 Internal Server Error' '{"error":"UPnP 保存失败"}';exit; }
+  nohup setsid sh "$D/upnp-watch.sh" </dev/null >"$D/upnp-watch.log" 2>&1 &
+  sync;reply '200 OK' '{"ok":true}';exit;;
+ upnp-off)
+  rm -f "$D/upnp-enabled"
+  nohup setsid sh "$D/upnp-manager.sh" stop </dev/null >"$D/upnp-stop.log" 2>&1 &
+  sync;reply '200 OK' '{"ok":true}';exit;;
+ check-pd)
+  if mkdir /tmp/codex-pd-probe.lock 2>/dev/null;then
+   printf '{"state":"running"}\n' >"$D/pd-result.json.new";mv "$D/pd-result.json.new" "$D/pd-result.json"
+   nohup setsid sh "$D/check-pd.sh" </dev/null >"$D/pd-probe.log" 2>&1 &
+  fi
+  reply '200 OK' '{"ok":true}';exit;;
+ dns-auto|dns-ali|dns-tencent)
+  value=${rest#dns-};printf '%s\n' "$value" >"$D/dns-mode.new" && mv "$D/dns-mode.new" "$D/dns-mode" || { reply '500 Internal Server Error' '{"error":"DNS 保存失败"}';exit; }
+  touch "$D/dns-reload-request"
+  nohup setsid sh "$D/dns-policy.sh" </dev/null >"$D/dns-apply.log" 2>&1 &
+  sync;reply '200 OK' '{"ok":true}';exit;;
+ refresh-network)
+  touch "$D/dns-reload-request"
+  nohup setsid sh "$D/dns-policy.sh" </dev/null >"$D/dns-apply.log" 2>&1 &
+  reply '200 OK' '{"ok":true}';exit;;
+ restore\&payload=*)
+  encoded=${rest#restore&payload=}
+  case "$encoded" in ''|*[!A-Za-z0-9+/=]*) reply '400 Bad Request' '{"error":"配置格式无效"}';exit;;esac
+  payload=$(printf '%s' "$encoded" | base64 -d 2>/dev/null)
+  m=${payload%%,*};d=${payload#*,}
+  case "$m:$d" in auto:auto|auto:ali|auto:tencent|usb:auto|usb:ali|usb:tencent) ;; *) reply '400 Bad Request' '{"error":"不支持的配置"}';exit;;esac
+  printf '%s\n' "$d" >"$D/dns-mode.new" && mv "$D/dns-mode.new" "$D/dns-mode" || { reply '500 Internal Server Error' '{"error":"配置保存失败"}';exit; }
+  if [ "$m" = auto ];then touch "$D/enabled";else rm -f "$D/enabled";fi
+  touch "$D/dns-reload-request";nohup setsid sh "$D/dns-policy.sh" </dev/null >"$D/dns-apply.log" 2>&1 &
+  sync;reply '200 OK' '{"ok":true}';exit;;
+ diagnose)
+  if mkdir "$D/diagnosis.lock" 2>/dev/null;then
+   printf '{"state":"running"}\n' >"$D/diagnosis.json"
+   nohup setsid sh "$D/diagnose.sh" </dev/null >"$D/diagnosis-launch.log" 2>&1 &
+  fi
+  reply '200 OK' '{"ok":true}';exit;;
+ usb-rndis-temp) target=set_rndis_mode;;
+ usb-rndis-perm) target=set_rndis_mode_permanent;;
+ usb-cdc_ecm-temp) target=set_cdc_ecm_mode;;
+ usb-cdc_ecm-perm) target=set_cdc_ecm_mode_permanent;;
+ usb-cdc_ncm-temp) target=set_cdc_ncm_mode;;
+ usb-cdc_ncm-perm) target=set_cdc_ncm_mode_permanent;;
+ traffic\&payload=*)
+  encoded=${rest#traffic&payload=}
+  case "$encoded" in ''|*[!A-Za-z0-9+/=]*) reply '400 Bad Request' '{"error":"流量参数无效"}';exit;;esac
+  payload=$(printf '%s' "$encoded" | base64 -d 2>/dev/null)
+  set -f;IFS=,;set -- $payload;unset IFS
+  [ "$#" = 5 ] || { reply '400 Bad Request' '{"error":"流量参数不完整"}';exit; }
+  case "$1:$3:$5" in [01]:[01]:[01]) ;; *) reply '400 Bad Request' '{"error":"开关参数无效"}';exit;;esac
+  for value in "$2" "$4";do
+   printf '%s\n' "$value" | awk '/^[0-9]+([.][0-9]+)?$/ && $0+0<=100000 && length($0)<=12 {ok=1} END{exit !ok}' || { reply '400 Bad Request' '{"error":"流量上限无效"}';exit; }
+  done
+  form="month_limit=$2&day_limit=$4"
+  [ "$1" != 1 ] || form="$form&month_enable=1"
+  [ "$3" != 1 ] || form="$form&day_enable=1"
+  [ "$5" != 1 ] || form="$form&flight_mode=1"
+  if curl --noproxy '*' -fs -L --connect-timeout 2 --max-time 6 --data "$form" http://127.0.0.1:51886/save >/dev/null;then reply '200 OK' '{"ok":true}';else reply '502 Bad Gateway' '{"error":"流量服务未响应"}';fi
+  exit;;
+ *) reply '400 Bad Request' '{"error":"不支持的操作"}';exit;;
+esac
+response=$(curl --noproxy '*' -fs --connect-timeout 2 --max-time 6 -X POST "http://127.0.0.1:51887/$target")
+if printf '%s' "$response" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"success"';then reply '200 OK' '{"ok":true}';else reply '502 Bad Gateway' '{"error":"USB 协议设置失败"}';fi

@@ -1,0 +1,13 @@
+runtime/
+dist/
+.venv/
+__pycache__/
+*.pyc
+*.log
+*.img
+*.exe
+*.dll
+*.key
+*.pem
+.env*
+SHA256SUMS.json

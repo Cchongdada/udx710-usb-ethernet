@@ -1,0 +1,9 @@
+#!/bin/sh
+D=/mnt/userdata/codex-usb-test
+case "${1:-start}" in
+ start)
+  [ -f "$D/enabled" ] || exit 0
+  nohup setsid sh "$D/auto-start.sh" </dev/null > "$D/auto-launch.log" 2>&1 &
+  ;;
+esac
+exit 0

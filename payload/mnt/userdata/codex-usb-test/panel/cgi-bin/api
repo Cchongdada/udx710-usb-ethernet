@@ -1,0 +1,102 @@
+#!/bin/sh
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+D=/mnt/userdata/codex-usb-test
+reply() {
+ case "${HTTP_ORIGIN:-}" in http://192.168.66.1:9527|http://192.168.67.1:9527|http://192.168.66.1:9528|http://192.168.67.1:9528) printf 'Access-Control-Allow-Origin: %s\r\nVary: Origin\r\n' "$HTTP_ORIGIN";;esac
+ printf 'Status: %s\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n%s\n' "$1" "$2"
+}
+addr=${REMOTE_ADDR:-}
+case "$addr" in "[::ffff:"*"]") addr=${addr#"[::ffff:"};addr=${addr%"]"};;esac
+case "$addr" in 192.168.66.*|192.168.67.*|127.0.0.1) ;; *) reply '403 Forbidden' '{"error":"仅允许本机和管理网络访问"}';exit;;esac
+owned_dhcp() {
+ case "${1:-}" in ''|*[!0-9]*) return 1;;esac
+ [ -r "/proc/$1/cmdline" ] || return 1
+ dhcp_args=$(tr '\000' ' ' 2>/dev/null <"/proc/$1/cmdline")
+ case "$dhcp_args" in /usr/sbin/udhcpd\ -f\ "$D/lan.conf"*|*/busybox*\ /usr/sbin/udhcpd\ -f\ "$D/lan.conf"*) return 0;; *) return 1;;esac
+}
+token=$(cat "$D/panel-token" 2>/dev/null)
+[ ${#token} = 48 ] || { reply '503 Service Unavailable' '{"error":"服务尚未就绪"}';exit; }
+if [ "${REQUEST_METHOD:-}" = GET ];then
+ mode=usb;[ ! -f "$D/enabled" ] || mode=auto
+ host=false;[ ! -d /sys/module/udx710_host_probe ] || host=true
+ link=false;[ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" != 1 ] || link=true
+ wan=false;ip route show default | grep -q 'dev sipa_eth' && wan=true
+ forward=false;iptables -t nat -C POSTROUTING -s 192.168.67.0/24 -j CDX_CPE_NAT 2>/dev/null && forward=true
+ alive=false;pid=$(cat "$D/service.pid" 2>/dev/null);case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && tr '\000' ' ' <"/proc/$pid/cmdline" | grep -q '/codex-usb-test/capture.sh' && alive=true;;esac
+ adapter=none;iface=
+ for n in /sys/class/net/eth*;do
+  [ -e "$n/device" ] || continue
+  driver=$(readlink -f "$n/device/driver" 2>/dev/null)
+  if [ "${driver##*/}" = r8152 ];then iface=${n##*/};break;fi
+ done
+ for u in /sys/bus/usb/devices/*;do
+  [ -r "$u/idVendor" ] && [ "$(cat "$u/idVendor")" = 0bda ] || continue
+  id=$(cat "$u/idProduct" 2>/dev/null)
+  case "$id" in 8153|8156) adapter=$id;usbspeed=$(cat "$u/speed");break;;esac
+ done
+ speed=0;rx=0;tx=0;mac=;errors=0;usbspeed=${usbspeed:-0}
+ if [ -n "$iface" ];then
+  speed=$(cat "/sys/class/net/$iface/speed" 2>/dev/null);case "$speed" in ''|*[!0-9]*) speed=0;;esac
+  rx=$(cat "/sys/class/net/$iface/statistics/rx_bytes");tx=$(cat "/sys/class/net/$iface/statistics/tx_bytes")
+  mac=$(cat "/sys/class/net/$iface/address")
+  errors=$(($(cat "/sys/class/net/$iface/statistics/rx_errors")+$(cat "/sys/class/net/$iface/statistics/tx_errors")))
+ fi
+ ipv6=false;prefix=$(cat "$D/ipv6-prefix" 2>/dev/null);pid6=$(cat "$D/ipv6.pid" 2>/dev/null)
+ case "$pid6" in ''|*[!0-9]*) ;; *) kill -0 "$pid6" 2>/dev/null && ip -6 rule | grep -q '^410:.*lookup 167' && ipv6=true;;esac
+ v3=false;v6=false;[ ! -f "$D/verified-8153" ] || v3=true;[ ! -f "$D/verified-8156" ] || v6=true
+ v63=false;v66=false;[ ! -f "$D/verified6-8153" ] || v63=true;[ ! -f "$D/verified6-8156" ] || v66=true
+ dns_mode=$(cat "$D/dns-mode" 2>/dev/null);case "$dns_mode" in ali|tencent|auto) ;; *) dns_mode=auto;;esac
+ dns4=$(cat "$D/dns-current4" 2>/dev/null);dns6=$(cat "$D/dns-current6" 2>/dev/null)
+ dhcp=false;dpid=$(cat "$D/nic-managed.pid" 2>/dev/null)
+ if ! owned_dhcp "$dpid";then dpid=$(cat "$D/nic-udhcpd.pid" 2>/dev/null);fi
+ if ! owned_dhcp "$dpid" && [ -n "$iface" ];then
+  for f in /proc/[0-9]*/cmdline;do
+   candidate=${f#/proc/};candidate=${candidate%/cmdline}
+   if owned_dhcp "$candidate";then dpid=$candidate;printf '%s\n' "$dpid" >"$D/nic-managed.pid";break;fi
+  done
+ fi
+ owned_dhcp "$dpid" && dhcp=true
+ if [ -n "$iface" ];then
+  if ! iptables -C FORWARD -i "$iface" -j CDX_CPE_FWD 2>/dev/null || ! iptables -C FORWARD -o "$iface" -j CDX_CPE_FWD 2>/dev/null;then forward=false;fi
+ else forward=false;fi
+ dns_pending=false;[ ! -f "$D/dns-reload-request" ] || dns_pending=true
+ if [ "$host" = true ] && { [ "$forward" != true ] || [ "$dhcp" != true ]; };then dns_pending=true;fi
+ w=$(ip route show default | awk '$1=="default"{for(i=1;i<=NF;i++)if($i=="dev"){print $(i+1);exit}}')
+ case "$w" in sipa_eth[0-9]) ;; *) w=sipa_eth0;;esac
+ wanip=$(ip addr show dev "$w" | awk '$1=="inet"{split($2,a,"/");print a[1];exit}')
+ gua=$(ip -6 addr show dev "$w" | awk '/scope global/{print $2;exit}')
+ alg=null;[ ! -r /proc/sys/net/netfilter/nf_conntrack_helper ] || { if [ "$(cat /proc/sys/net/netfilter/nf_conntrack_helper)" = 1 ];then alg=true;else alg=false;fi; }
+ upnp_enabled=false;[ ! -f "$D/upnp-enabled" ] || upnp_enabled=true
+ upnp_running=false;upid=$(cat "$D/upnp.pid" 2>/dev/null)
+ case "$upid" in ''|*[!0-9]*) ;; *) if kill -0 "$upid" 2>/dev/null && tr '\000' ' ' <"/proc/$upid/cmdline" | grep -q '/codex-usb-test/miniupnpd';then upnp_running=true;fi;;esac
+ upnp_state=$(cat "$D/upnp-status" 2>/dev/null);case "$upnp_state" in RUNNING|DISABLED|WAITING_WAN|WAITING_LAN|RULES_ERROR|START_ERROR) ;; *) upnp_state=DISABLED;;esac
+ clients=$(awk -v dev="$iface" 'BEGIN{sep=""} $6==dev && $1~/^192[.]168[.]67[.]/ && $3=="0x2" && $4!="00:00:00:00:00:00" {printf "%s{\"ip\":\"%s\",\"mac\":\"%s\"}",sep,$1,$4;sep=","}' /proc/net/arp)
+ reply '200 OK' "{\"mode\":\"$mode\",\"host\":$host,\"link\":$link,\"wan\":$wan,\"forward\":$forward,\"service\":$alive,\"token\":\"$token\",\"adapter\":\"$adapter\",\"speed\":$speed,\"usb_speed\":$usbspeed,\"rx\":$rx,\"tx\":$tx,\"mac\":\"$mac\",\"errors\":$errors,\"ipv6\":$ipv6,\"prefix\":\"${prefix%:*}\",\"verified8153\":$v3,\"verified8156\":$v6,\"verified6_8153\":$v63,\"verified6_8156\":$v66,\"clients\":[$clients],\"dns_mode\":\"$dns_mode\",\"dns4\":\"$dns4\",\"dns6\":\"$dns6\",\"dhcp\":$dhcp,\"dns_pending\":$dns_pending,\"wan_ipv4\":\"$wanip\",\"wan_gua\":\"$gua\",\"gua_source\":\"cellular\",\"lan_v6_mode\":\"prefix64-share\",\"pd_status\":\"not-requested\",\"alg_auto\":$alg,\"upnp_enabled\":$upnp_enabled,\"upnp_running\":$upnp_running,\"upnp_state\":\"$upnp_state\"}"
+
+ exit
+fi
+[ "${REQUEST_METHOD:-}" = POST ] || { reply '405 Method Not Allowed' '{"error":"不支持的请求"}';exit; }
+case "${HTTP_HOST:-}" in 192.168.66.1:9528|192.168.67.1:9528) ;; *) reply '403 Forbidden' '{"error":"管理地址无效"}';exit;;esac
+[ "${HTTP_ORIGIN:-}" = "http://$HTTP_HOST" ] || { reply '403 Forbidden' '{"error":"请求来源无效，请刷新页面"}';exit; }
+case "${CONTENT_LENGTH:-}" in ''|*[!0-9]*) reply '400 Bad Request' '{"error":"请求长度无效"}';exit;;esac
+[ "$CONTENT_LENGTH" -le 100 ] || { reply '413 Payload Too Large' '{"error":"请求过长"}';exit; }
+body=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+case "$body" in
+ "action=auto&token=$token") action=auto;;
+ "action=usb&token=$token") action=usb;;
+ "action=reboot&token=$token") action=reboot;;
+ *) reply '403 Forbidden' '{"error":"请求无效，请刷新页面后重试"}';exit;;
+esac
+mkdir "$D/panel.lock" 2>/dev/null || { reply '409 Conflict' '{"error":"操作进行中，请稍后重试"}';exit; }
+trap 'rmdir "$D/panel.lock" 2>/dev/null' EXIT
+case "$action" in
+ auto) touch "$D/enabled" || { reply '500 Internal Server Error' '{"error":"保存失败"}';exit; };;
+ usb) rm -f "$D/enabled" || { reply '500 Internal Server Error' '{"error":"保存失败"}';exit; };;
+ reboot)
+  reply '200 OK' '{"ok":true,"rebooting":true}'
+  nohup setsid sh -c 'sleep 4; sync; reboot' </dev/null >"$D/panel-reboot.log" 2>&1 &
+  exit;;
+esac
+sync
+reply '200 OK' '{"ok":true,"next_boot":true}'
